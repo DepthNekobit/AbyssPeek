@@ -24,6 +24,14 @@ class WorkflowConfigurationTests(unittest.TestCase):
 
         self.assertIn("pip install -r requirements.txt", text)
 
+    def test_gui_tests_are_required_in_ci(self):
+        text = (PROJECT_ROOT / ".github" / "workflows" / "test.yml").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('ABYSSPEEK_REQUIRE_GUI_TESTS: "1"', text)
+        self.assertIn("QT_QPA_PLATFORM: offscreen", text)
+
 
 if __name__ == "__main__":
     unittest.main()
