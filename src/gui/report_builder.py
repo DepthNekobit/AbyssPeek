@@ -1,5 +1,6 @@
 """解析結果・デコード結果を QTextBrowser 用の HTML に整形する。"""
 
+from dataclasses import dataclass
 import html
 
 from src.gui.theme import severity_colors
@@ -10,6 +11,7 @@ from src.services.security_analyzer import (
     SecurityReport,
     defang_url,
 )
+from src.services.llm_explainer import VIEW_LABEL, LlmExplanation
 from src.services.spam_analyzer import SpamSummary
 from src.usecases.analyze_mail import AnalysisResult
 
@@ -52,7 +54,16 @@ def decoded_placeholder_html(palette: dict) -> str:
     )
 
 
-def build_report_html(result: AnalysisResult, palette: dict) -> str:
+@dataclass
+class AiSection:
+    """レポートに載せるローカル AI の補足説明の状態。"""
+
+    status: str  # "pending" / "done" / "error"
+    explanation: LlmExplanation | None = None
+    message: str = ""
+
+
+def build_report_html(result: AnalysisResult, palette: dict, ai: AiSection | None = None) -> str:
     report = result.security
     colors = severity_colors(palette)
     parts: list[str] = []
@@ -60,6 +71,9 @@ def build_report_html(result: AnalysisResult, palette: dict) -> str:
     parts.append(_risk_banner(report, palette))
     parts.append("<h2>◆ 判定の要点(スコア内訳)</h2>")
     parts.append(_findings_list(report, colors, palette))
+    if ai is not None:
+        parts.append("<h2>◆ AI による補足説明(参考・ローカル実行)</h2>")
+        parts.append(_ai_section(ai, palette))
     parts.append("<h2>◆ 送信ドメイン認証 (SPF / DKIM / DMARC)</h2>")
     parts.append(_auth_table(report, palette))
     parts.append("<h2>◆ 配送経路 (Received ヘッダー)</h2>")
@@ -76,6 +90,45 @@ def build_report_html(result: AnalysisResult, palette: dict) -> str:
         f"(地域推定も内蔵データによるオフライン処理)。Received の末尾側や地域推定は"
         f"あくまで参考情報です。</p>"
     )
+    return "\n".join(parts)
+
+
+def _ai_section(ai: AiSection, p: dict) -> str:
+    """AI の出力は信頼できない文字列として扱い、必ずエスケープして載せる。"""
+    note = (
+        f'<p class="muted">※ この説明はこの PC 上の AI が作った参考情報で、リスク評価(スコア)には'
+        f"反映していません。AI は誤ることがあり、メール本文によって誤誘導される場合もあります。</p>"
+    )
+    if ai.status == "pending":
+        return f'<p style="color:{p["muted"]};">AI が説明を作成しています…</p>' + note
+    if ai.status == "error" or ai.explanation is None:
+        message = html.escape(ai.message or "AI の説明を作成できませんでした。")
+        return f'<p style="color:{p["muted"]};">{message}</p>'
+
+    exp = ai.explanation
+    parts: list[str] = []
+    for warning in exp.warnings:
+        parts.append(
+            f'<table width="100%" cellspacing="0" cellpadding="8" bgcolor="{p["warn_bg"]}">'
+            f'<tr><td><span style="color:{p["warn"]}; font-weight:bold;">&#9888; '
+            f"{html.escape(warning)}</span></td></tr></table><p></p>"
+        )
+    view = html.escape(VIEW_LABEL.get(exp.view, exp.view))
+    parts.append(
+        f"<p><b>AI の見立て:</b> {view}"
+        f'&nbsp;&nbsp;<span class="muted">(モデル: {html.escape(exp.model)})</span></p>'
+    )
+    if exp.summary:
+        parts.append(f"<p>{html.escape(exp.summary)}</p>")
+    if exp.points:
+        items = "".join(
+            f"<li><b>{html.escape(point.title)}</b>"
+            + (f" — {html.escape(point.reason)}" if point.reason else "")
+            + "</li>"
+            for point in exp.points
+        )
+        parts.append(f"<ul>{items}</ul>")
+    parts.append(note)
     return "\n".join(parts)
 
 
