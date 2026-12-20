@@ -40,6 +40,20 @@ def _ollama_reply(content: dict) -> bytes:
     ).encode("utf-8")
 
 
+SHOW_LOCAL = json.dumps({"details": {"family": "qwen3"}}).encode("utf-8")
+
+
+def _local(transport):
+    """/api/show には「ローカルのモデル」と答え、/api/chat は transport に任せる。"""
+
+    def wrapped(url, body, timeout):
+        if url.endswith("/api/show"):
+            return SHOW_LOCAL
+        return transport(url, body, timeout)
+
+    return wrapped
+
+
 class EndpointValidationTests(unittest.TestCase):
     def test_loopback_endpoints_are_accepted(self):
         self.assertEqual(normalize_endpoint("http://127.0.0.1:11434"), "http://127.0.0.1:11434")
@@ -115,7 +129,7 @@ class ExplainTests(unittest.TestCase):
             )
 
         result = analyze_mail_text(PHISHING_MAIL)
-        explanation = explain(result, LlmConfig(endpoint="http://localhost:11434", model="qwen3:4b"), transport)
+        explanation = explain(result, LlmConfig(endpoint="http://localhost:11434", model="qwen3:4b"), _local(transport))
 
         self.assertEqual(len(calls), 1)
         url, request = calls[0]
@@ -140,7 +154,7 @@ class ExplainTests(unittest.TestCase):
         result = analyze_mail_text(PHISHING_MAIL)
         self.assertIn(result.security.risk_level, ("中", "高"))
 
-        explanation = explain(result, LlmConfig(), transport)
+        explanation = explain(result, LlmConfig(), _local(transport))
 
         joined = "\n".join(explanation.warnings)
         self.assertIn("ルール側を優先", joined)
@@ -150,7 +164,7 @@ class ExplainTests(unittest.TestCase):
         def transport(url, body, timeout):
             return _ollama_reply({"summary": "説明", "points": [], "llm_view": "safe"})
 
-        explanation = explain(analyze_mail_text(PLAIN_MAIL), LlmConfig(), transport)
+        explanation = explain(analyze_mail_text(PLAIN_MAIL), LlmConfig(), _local(transport))
 
         self.assertEqual(explanation.view, "uncertain")
 
@@ -158,7 +172,7 @@ class ExplainTests(unittest.TestCase):
         for raw in (b"not json", b'{"message": {"content": "not json"}}', b"{}", _ollama_reply({})):
             with self.subTest(raw=raw):
                 with self.assertRaises(LlmUnavailable):
-                    explain(analyze_mail_text(PLAIN_MAIL), LlmConfig(), lambda u, b, t, raw=raw: raw)
+                    explain(analyze_mail_text(PLAIN_MAIL), LlmConfig(), _local(lambda u, b, t, raw=raw: raw))
 
     def test_think_is_retried_without_the_flag(self):
         bodies = []
@@ -169,10 +183,42 @@ class ExplainTests(unittest.TestCase):
                 raise llm_explainer._ThinkUnsupported()
             return _ollama_reply({"summary": "説明", "points": [], "llm_view": "uncertain"})
 
-        explain(analyze_mail_text(PLAIN_MAIL), LlmConfig(), transport)
+        explain(analyze_mail_text(PLAIN_MAIL), LlmConfig(), _local(transport))
 
         self.assertIn("think", bodies[0])
         self.assertNotIn("think", bodies[1])
+
+    def test_cloud_models_are_rejected_before_mail_is_sent(self):
+        cases = [
+            ("gpt-oss:120b-cloud", b"{}"),
+            ("qwen3-coder:cloud", b"{}"),
+            # クラウドモデルに別名を付けたもの: 名前では分からないので /api/show で判定
+            ("my-alias", json.dumps({"remote_host": "https://ollama.com:443", "remote_model": "gpt-oss:120b"}).encode()),
+        ]
+        for model, show_reply in cases:
+            with self.subTest(model=model):
+                chat_calls = []
+
+                def transport(url, body, timeout, show_reply=show_reply):
+                    if url.endswith("/api/show"):
+                        self.assertNotIn("mail-data", body.decode("utf-8"))
+                        return show_reply
+                    chat_calls.append(url)
+                    return _ollama_reply({"summary": "x", "points": [], "llm_view": "uncertain"})
+
+                with self.assertRaises(LlmUnavailable) as ctx:
+                    explain(analyze_mail_text(PHISHING_MAIL), LlmConfig(model=model), transport)
+                self.assertIn("クラウド", str(ctx.exception))
+                self.assertEqual(chat_calls, [])
+
+    def test_local_model_names_containing_cloud_words_are_not_over_matched(self):
+        explanation = explain(
+            analyze_mail_text(PLAIN_MAIL),
+            LlmConfig(model="cloudy-local:4b"),
+            _local(lambda u, b, t: _ollama_reply({"summary": "x", "points": [], "llm_view": "uncertain"})),
+        )
+
+        self.assertEqual(explanation.summary, "x")
 
     def test_analysis_itself_never_calls_the_llm(self):
         with patch.object(llm_explainer, "_loopback_transport", side_effect=AssertionError("no network")):
@@ -203,7 +249,10 @@ class _FakeOllama(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"error": "model not found"}')
             return
-        body = _ollama_reply({"summary": "説明", "points": [], "llm_view": "uncertain"})
+        if self.path == "/api/show":
+            body = SHOW_LOCAL
+        else:
+            body = _ollama_reply({"summary": "説明", "points": [], "llm_view": "uncertain"})
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -272,7 +321,7 @@ class AiReportTests(unittest.TestCase):
             )
 
         result = analyze_mail_text(PHISHING_MAIL)
-        explanation = explain(result, LlmConfig(), transport)
+        explanation = explain(result, LlmConfig(), _local(transport))
 
         report = build_report_html(result, LIGHT_PALETTE, AiSection(status="done", explanation=explanation))
 

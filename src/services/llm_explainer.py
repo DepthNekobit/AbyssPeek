@@ -8,6 +8,8 @@
   安全扱いすることはしない(ルール判定と食い違えば警告を出す)。
 - 接続先はループバック (127.0.0.1 / ::1 / localhost) に限定する。メールの内容が
   外部に送信されることはない。プロキシ設定とリダイレクトも無視する。
+- Ollama はローカルの API 経由でクラウドのモデルも動かせるため、送信前に /api/show で
+  モデルが手元で動くものか確認し、クラウド実行のモデルは拒否する。
 - 標準ライブラリだけで実装し、追加の依存は持たない。
 
 この機能は既定で無効。GUI で利用者が有効にしたときだけ、解析とは別のスレッドで呼ばれる。
@@ -295,6 +297,8 @@ def explain(
         "think": False,
         "options": {"temperature": 0},
     }
+    ensure_local_model(endpoint, model, send, config.timeout)
+
     url = f"{endpoint}/api/chat"
     try:
         raw = send(url, json.dumps(request).encode("utf-8"), config.timeout)
@@ -306,6 +310,34 @@ def explain(
     explanation = parse_response(raw, model)
     explanation.warnings = consistency_warnings(result, explanation)
     return explanation
+
+
+_CLOUD_NAME_RE = re.compile(r"(^|[-:])cloud($|[-:])", re.IGNORECASE)
+
+
+def ensure_local_model(endpoint: str, model: str, send: Transport, timeout: float) -> None:
+    """メール本文を送る前に、モデルがこの PC 上で推論するものかを確認する。
+
+    Ollama は `gpt-oss:120b-cloud` のようなクラウドモデルも同じローカル API で扱えるため、
+    接続先の検証だけでは外部送信を防げない。/api/show が remote_host / remote_model を
+    返すモデル(別名を付けたクラウドモデルを含む)や、名前がクラウド版を示すモデルは拒否する。
+    この確認ではメールの内容は送らない。
+    """
+    cloud_message = (
+        f"モデル「{model}」はクラウドで動くため使えません。メールの内容を外部に送らないよう、"
+        "この PC 上で動くモデル(例: qwen3:4b)を指定してください。"
+    )
+    if _CLOUD_NAME_RE.search(model):
+        raise LlmUnavailable(cloud_message)
+    raw = send(f"{endpoint}/api/show", json.dumps({"model": model}).encode("utf-8"), timeout)
+    try:
+        info = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise LlmUnavailable("モデルの情報を読み取れませんでした。") from exc
+    if not isinstance(info, dict):
+        raise LlmUnavailable("モデルの情報を読み取れませんでした。")
+    if info.get("remote_host") or info.get("remote_model"):
+        raise LlmUnavailable(cloud_message)
 
 
 def parse_response(raw: bytes, model: str) -> LlmExplanation:
