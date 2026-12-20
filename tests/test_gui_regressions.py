@@ -6,16 +6,24 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+# CI では ABYSSPEEK_REQUIRE_GUI_TESTS=1 を設定し、GUI テストが黙ってスキップされないようにする
+REQUIRE_GUI_TESTS = os.environ.get("ABYSSPEEK_REQUIRE_GUI_TESTS") == "1"
+
 try:
     from PySide6.QtWidgets import QApplication
 
     from src.gui.main_window import MainWindow
-except ImportError:
+except ImportError as exc:
+    if REQUIRE_GUI_TESTS:
+        raise
     QApplication = None
     MainWindow = None
+    GUI_IMPORT_ERROR = f"GUI tests skipped: {exc}"
+else:
+    GUI_IMPORT_ERROR = ""
 
 
-@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+@unittest.skipIf(QApplication is None, GUI_IMPORT_ERROR)
 class GuiRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
