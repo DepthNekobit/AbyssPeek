@@ -110,9 +110,27 @@ class EvasionTests(unittest.TestCase):
             '<a href="https://evil.example.net/">www.ama&#8203;zon.co.jp</a>',
             '<a title=">" href="https://evil.example.net/">www.amazon.co.jp</a>',
             '<a href="https://evil.example.net/">www.amazon.co.jp',
+            '<a title="href=\'https://www.amazon.co.jp/\'" href="https://evil.example.net/">'
+            "https://www.amazon.co.jp/</a>",
+            '<a title="&quot; href=&quot;https://www.amazon.co.jp/" href="https://evil.example.net/">'
+            "https://www.amazon.co.jp/</a>",
+            '<a data-href="https://www.amazon.co.jp/" href="https://evil.example.net/">'
+            "https://www.amazon.co.jp/</a>",
         ):
             with self.subTest(anchor):
                 self.assert_link_mismatch(authenticated_mail(anchor))
+
+    def test_active_content_is_judged_by_real_attributes(self):
+        for body, expected in (
+            ('<img/onerror=alert(1) src=x>', True),
+            ('<a href="java\nscript:alert(1)">x</a>', True),
+            ('<p title="x onclick= href=javascript:">x</p>', False),
+            ('<form action="https://evil.example.net/">', True),
+            ('<form title="action=//x" action="/local">', False),
+        ):
+            with self.subTest(body):
+                risky = analyze_mail_text(authenticated_mail(body)).security.risk_level == "高"
+                self.assertEqual(risky, expected)
 
     def test_html_attachment_is_reported(self):
         for name in ("invoice.html", "invoice.HTM", "logo.svg"):
@@ -173,7 +191,7 @@ class RobustInputTests(unittest.TestCase):
         bodies = {
             unit: authenticated_mail(unit * (size // len(unit)))
             for unit in (
-                "<script>", "<script", "</script", "<a href=x>", '<a href="', "<a href='x\" ", "<a ",
+                "<script>", "<script", "</script", "<a href=x>", '<a href="', "<a href='x\" ", "<a b=\"c' d='e", "<a " + "b=' " * 5, "<a ",
                 "<form ", "<meta ", "<", "<!--", "&lt;", "1", "a.", "a-", "http://", "ignore ",
             )
         }

@@ -212,15 +212,9 @@ IPV6_BRACKET_RE = re.compile(
 EMAIL_IN_TEXT_RE = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 DOMAIN_IN_TEXT_RE = re.compile(r"\b((?:[\w-]+\.)+(?:com|net|org|jp|co\.jp|ne\.jp|or\.jp|info|biz|shop|xyz|top))\b", re.IGNORECASE)
 # HTML 経由の攻撃検出用
-_HREF_RE = re.compile(
-    r"""(?<![\w-])href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE
-)
-EXTERNAL_ACTION_RE = re.compile(r"""action\s*=\s*["']?\s*(?:https?:)?//""", re.IGNORECASE)
-REFRESH_RE = re.compile(r"""http-equiv\s*=\s*["']?\s*refresh""", re.IGNORECASE)
-EVENT_HANDLER_RE = re.compile(
-    r"""[\s/"']on(?:load|click|error|mouseover|submit)\s*=""", re.IGNORECASE
-)
-JS_URI_RE = re.compile(r"""(?:href|src|action)\s*=\s*["']?\s*javascript:""", re.IGNORECASE)
+EXTERNAL_ACTION_RE = re.compile(r"(?:https?:)?//", re.IGNORECASE)
+EVENT_HANDLER_ATTRS = {"onload", "onclick", "onerror", "onmouseover", "onsubmit"}
+URI_ATTRS = ("href", "src", "action", "formaction", "xlink:href")
 _BLOCK_TAG_RE = re.compile(r"<(?=/?(?:br|p|div|td|tr|li|table|h[1-6])\b)", re.IGNORECASE)
 _INVISIBLE_CHARS_RE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff]")
 # 閉じられていないリンクで、表示文字列とみなす範囲の上限
@@ -1249,15 +1243,16 @@ def _iter_anchors(body_html: str) -> Iterator[tuple[str, str]]:
             yield href, _visible_text(body_html[text_start:tag.start])
         href = None
         if not tag.closing:
-            match = _HREF_RE.search(tag.attrs)
-            if match:
-                value = next(group for group in match.groups() if group is not None)
-                # ブラウザは URL 内のタブ・改行を無視する
-                href = re.sub(r"[\t\r\n]", "", value).strip()
+            href = _normalize_uri(tag.attrs.get("href", ""))
             text_start = tag.end
     if href:
         unclosed = body_html[text_start:text_start + MAX_UNCLOSED_ANCHOR_CHARS]
         yield href, _visible_text(unclosed)
+
+
+def _normalize_uri(value: str) -> str:
+    """ブラウザと同様に、URL 内のタブ・改行と先頭・末尾の空白や制御文字を無視する。"""
+    return re.sub(r"[\t\r\n]", "", value).strip("".join(map(chr, range(33))))
 
 
 def _visible_text(fragment: str) -> str:
@@ -1320,14 +1315,18 @@ def _html_threat_findings(decoded: DecodedMail) -> list[Finding]:
         has_script = (
             has_script
             or tag.name == "script"
-            or JS_URI_RE.search(tag.attrs) is not None
-            or EVENT_HANDLER_RE.search(tag.attrs) is not None
+            or not EVENT_HANDLER_ATTRS.isdisjoint(tag.attrs)
+            or any(
+                _normalize_uri(tag.attrs.get(name, "")).lower().startswith("javascript:")
+                for name in URI_ATTRS
+            )
         )
         has_external_form = has_external_form or (
-            tag.name == "form" and EXTERNAL_ACTION_RE.search(tag.attrs) is not None
+            tag.name == "form"
+            and EXTERNAL_ACTION_RE.match(_normalize_uri(tag.attrs.get("action", ""))) is not None
         )
         has_refresh = has_refresh or (
-            tag.name == "meta" and REFRESH_RE.search(tag.attrs) is not None
+            tag.name == "meta" and tag.attrs.get("http-equiv", "").strip().lower() == "refresh"
         )
         has_iframe = has_iframe or tag.name == "iframe"
 

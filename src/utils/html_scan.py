@@ -12,6 +12,9 @@ import re
 
 _TAG_NAME_RE = re.compile(r"<(/?)([a-z][a-z0-9:-]*)", re.IGNORECASE)
 _TAG_DELIMITER_RE = re.compile(r"[>\"']")
+_ATTRIBUTE_RE = re.compile(
+    r"""([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?"""
+)
 _HIDDEN_ELEMENT_RE = re.compile(r"<(script|style)\b", re.IGNORECASE)
 _HIDDEN_ELEMENT_END_RES = {
     name: re.compile(rf"</{name}[^<>]*>", re.IGNORECASE) for name in ("script", "style")
@@ -21,7 +24,7 @@ _HIDDEN_ELEMENT_END_RES = {
 @dataclass
 class HtmlTag:
     name: str      # 小文字のタグ名
-    attrs: str     # 属性部分(文字参照は復号済み)
+    attrs: dict[str, str]  # 小文字の属性名 -> 値(文字参照は復号済み)
     start: int
     end: int
     closing: bool
@@ -38,12 +41,24 @@ def iter_tags(source: str) -> Iterator[HtmlTag]:
             return
         yield HtmlTag(
             name=match.group(2).lower(),
-            attrs=html.unescape(source[match.end():end - 1]),
+            attrs=_parse_attributes(source[match.end():end - 1]),
             start=match.start(),
             end=end,
             closing=bool(match.group(1)),
         )
         position = end
+
+
+def _parse_attributes(source: str) -> dict[str, str]:
+    """属性を名前と値に分ける。
+
+    先に境界を決めてから値を復号するので、`title="href='...'"` のように別の属性値へ
+    書かれた文字列を本物の属性と取り違えない。同名の属性はブラウザと同じく最初を採用する。
+    """
+    attrs: dict[str, str] = {}
+    for name, double, single, bare in _ATTRIBUTE_RE.findall(source):
+        attrs.setdefault(name.lower(), html.unescape(double or single or bare))
+    return attrs
 
 
 def _tag_end(source: str, attrs_start: int, exhausted: set[str]) -> int:
