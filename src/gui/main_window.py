@@ -2,9 +2,8 @@
 
 from datetime import datetime
 from pathlib import Path
-import threading
 
-from PySide6.QtCore import QObject, QSettings, Qt, QUrl, Signal
+from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -20,11 +19,9 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -37,7 +34,6 @@ from PySide6.QtWidgets import (
 
 from src.gui.help_dialog import HelpDialog
 from src.gui.report_builder import (
-    AiSection,
     build_decoded_html,
     build_report_html,
     decoded_placeholder_html,
@@ -46,14 +42,6 @@ from src.gui.report_builder import (
 from src.gui.theme import DARK_PALETTE, LIGHT_PALETTE, build_stylesheet
 from src.gui.widgets import ConvertArrowButton
 from src.io.file_handler import read_text, write_text
-from src.services.llm_explainer import (
-    DEFAULT_ENDPOINT,
-    DEFAULT_MODEL,
-    LlmConfig,
-    LlmUnavailable,
-    explain,
-    normalize_endpoint,
-)
 from src.usecases.analyze_mail import AnalysisResult, analyze_mail_text
 from src.utils.paths import project_root
 from src.version import APP_VERSION
@@ -66,47 +54,6 @@ MAX_INPUT_CHARS = 2_000_000
 MAX_INPUT_FILE_BYTES = 8_000_000
 
 
-class _AiBridge(QObject):
-    """バックグラウンドスレッドから GUI スレッドへ AI の結果を渡す。"""
-
-    finished = Signal(int, object, str)  # (世代番号, LlmExplanation | None, エラーメッセージ)
-
-
-class AiSettingsDialog(QDialog):
-    def __init__(self, parent: QWidget, endpoint: str, model: str):
-        super().__init__(parent)
-        self.setWindowTitle("ローカル AI の設定")
-        layout = QVBoxLayout(self)
-        info = QLabel(
-            "Ollama などのローカル AI を使って「どこが怪しいか」の説明を作ります。\n"
-            "メールの内容を外部に送らないため、接続先はこの PC (127.0.0.1) に限定しています。"
-        )
-        info.setWordWrap(True)
-        layout.addWidget(info)
-        form = QFormLayout()
-        self.endpoint_edit = QLineEdit(endpoint)
-        self.model_edit = QLineEdit(model)
-        self.model_edit.setPlaceholderText(DEFAULT_MODEL)
-        form.addRow("接続先", self.endpoint_edit)
-        form.addRow("モデル名", self.model_edit)
-        layout.addLayout(form)
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self._accept_if_valid)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def _accept_if_valid(self) -> None:
-        try:
-            self.endpoint = normalize_endpoint(self.endpoint_edit.text())
-        except LlmUnavailable as exc:
-            QMessageBox.warning(self, APP_NAME, str(exc))
-            return
-        self.model = self.model_edit.text().strip() or DEFAULT_MODEL
-        self.accept()
-
-
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -115,14 +62,6 @@ class MainWindow(QMainWindow):
         self._defang = self._settings.value("defang_urls", True, type=bool)
         self._result: AnalysisResult | None = None
         self._help_dialog: HelpDialog | None = None
-        # ローカル AI の補足説明(既定で無効。有効なときだけ 127.0.0.1 に接続する)
-        self._ai_enabled = self._settings.value("ai/enabled", False, type=bool)
-        self._ai_endpoint = str(self._settings.value("ai/endpoint", DEFAULT_ENDPOINT))
-        self._ai_model = str(self._settings.value("ai/model", DEFAULT_MODEL))
-        self._ai_section: AiSection | None = None
-        self._ai_generation = 0
-        self._ai_bridge = _AiBridge(self)
-        self._ai_bridge.finished.connect(self._on_ai_finished)
 
         self.setWindowTitle(f"{APP_NAME} — メールヘッダー解析ツール")
         self.resize(1280, 800)
@@ -329,18 +268,6 @@ class MainWindow(QMainWindow):
         self._add_action(view_menu, "文字を大きく", lambda: self._zoom(1), "Ctrl+=")
         self._add_action(view_menu, "文字を小さく", lambda: self._zoom(-1), "Ctrl+-")
 
-        ai_menu = menu_bar.addMenu("AI(&A)")
-        self._ai_action = QAction("ローカル AI で補足説明する (Ollama)", self, checkable=True)
-        self._ai_action.setChecked(self._ai_enabled)
-        self._ai_action.toggled.connect(self._set_ai_enabled)
-        ai_menu.addAction(self._ai_action)
-        self._ai_redo_action = self._add_action(
-            ai_menu, "AI の説明を作り直す", self._start_ai_explanation, "Ctrl+Shift+A"
-        )
-        self._ai_redo_action.setEnabled(self._ai_enabled)
-        ai_menu.addSeparator()
-        self._add_action(ai_menu, "AI の設定…", self._show_ai_settings)
-
         help_menu = menu_bar.addMenu("ヘルプ(&H)")
         self._add_action(help_menu, "使い方", self._show_help, "F1")
         self._add_action(help_menu, "サンプルヘッダーを読み込む", self._load_sample)
@@ -373,7 +300,7 @@ class MainWindow(QMainWindow):
         self._decoded_browser.document().setDefaultStyleSheet(report_css(palette))
         if self._result is not None:
             self._decoded_browser.setHtml(build_decoded_html(self._result, palette))
-            self._render_report()
+            self._report_browser.setHtml(build_report_html(self._result, palette))
             self._update_risk_chip(self._result)
         else:
             self._decoded_browser.setHtml(decoded_placeholder_html(palette))
@@ -433,9 +360,8 @@ class MainWindow(QMainWindow):
             return
 
         self._result = result
-        self._cancel_ai()
         self._decoded_browser.setHtml(build_decoded_html(result, self._palette_dict))
-        self._render_report()
+        self._report_browser.setHtml(build_report_html(result, self._palette_dict))
         self._update_risk_chip(result)
 
         level = result.security.risk_level
@@ -443,90 +369,6 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"変換完了 — 件名: {subject[:60]} / リスク評価: {level}"
         )
-        if self._ai_enabled:
-            self._start_ai_explanation()
-
-    def _render_report(self) -> None:
-        if self._result is None:
-            return
-        self._report_browser.setHtml(
-            build_report_html(self._result, self._palette_dict, self._ai_section)
-        )
-
-    # ── ローカル AI ───────────────────────────────────────────
-
-    def _set_ai_enabled(self, enabled: bool) -> None:
-        if enabled and not self._settings.value("ai/intro_shown", False, type=bool):
-            QMessageBox.information(
-                self,
-                APP_NAME,
-                "ローカル AI(Ollama)で「どこが怪しいか」の補足説明を作ります。\n\n"
-                "・事前に Ollama をインストールし、モデルを取得しておいてください\n"
-                f"  (例: ollama pull {DEFAULT_MODEL})\n"
-                "・メールの内容はこの PC 上の Ollama (127.0.0.1) にだけ渡し、外部には送りません\n"
-                "・AI の説明は参考情報で、リスク評価(スコア)には使いません",
-            )
-            self._settings.setValue("ai/intro_shown", True)
-        self._ai_enabled = enabled
-        self._ai_redo_action.setEnabled(enabled)
-        self._settings.setValue("ai/enabled", enabled)
-        if enabled and self._result is not None:
-            self._start_ai_explanation()
-        elif not enabled:
-            self._cancel_ai()
-            self._render_report()
-
-    def _show_ai_settings(self) -> None:
-        dialog = AiSettingsDialog(self, self._ai_endpoint, self._ai_model)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        self._ai_endpoint = dialog.endpoint
-        self._ai_model = dialog.model
-        self._settings.setValue("ai/endpoint", self._ai_endpoint)
-        self._settings.setValue("ai/model", self._ai_model)
-        self.statusBar().showMessage(f"AI の設定を保存しました(モデル: {self._ai_model})")
-
-    def _start_ai_explanation(self) -> None:
-        # 無効のときは、どの操作から呼ばれても Ollama に接続しない
-        if not self._ai_enabled:
-            return
-        if self._result is None:
-            QMessageBox.information(self, APP_NAME, "先に「変換」を実行してください。")
-            return
-        self._ai_generation += 1
-        generation = self._ai_generation
-        result = self._result
-        config = LlmConfig(endpoint=self._ai_endpoint, model=self._ai_model)
-        bridge = self._ai_bridge
-        self._ai_section = AiSection(status="pending")
-        self._render_report()
-
-        def run() -> None:
-            try:
-                explanation = explain(result, config)
-            except LlmUnavailable as exc:
-                bridge.finished.emit(generation, None, str(exc))
-            except Exception as exc:  # 想定外でもアプリは落とさない
-                bridge.finished.emit(generation, None, f"AI の説明を作成できませんでした ({type(exc).__name__})。")
-            else:
-                bridge.finished.emit(generation, explanation, "")
-
-        # デーモンスレッドにして、応答待ちでもアプリをすぐ終了できるようにする
-        threading.Thread(target=run, name="abysspeek-ai", daemon=True).start()
-
-    def _on_ai_finished(self, generation: int, explanation, message: str) -> None:
-        # 入力の変更や再変換で古くなった結果は捨てる
-        if generation != self._ai_generation or self._result is None:
-            return
-        if explanation is None:
-            self._ai_section = AiSection(status="error", message=message)
-        else:
-            self._ai_section = AiSection(status="done", explanation=explanation)
-        self._render_report()
-
-    def _cancel_ai(self) -> None:
-        self._ai_generation += 1
-        self._ai_section = None
 
     def _update_risk_chip(self, result: AnalysisResult) -> None:
         palette = self._palette_dict
@@ -610,7 +452,7 @@ class MainWindow(QMainWindow):
         output_path = Path(path_str)
         if not output_path.suffix:
             output_path = output_path.with_suffix(".html")
-        body = build_report_html(self._result, palette, self._ai_section)
+        body = build_report_html(self._result, palette)
         document = (
             "<!DOCTYPE html>\n<html lang=\"ja\"><head><meta charset=\"utf-8\">"
             f"<title>{APP_NAME} 解析レポート</title>"
@@ -640,7 +482,6 @@ class MainWindow(QMainWindow):
         if self._result is None:
             return
         self._result = None
-        self._cancel_ai()
         self._decoded_browser.setHtml(decoded_placeholder_html(self._palette_dict))
         self._report_browser.clear()
         self._risk_chip.hide()
@@ -652,7 +493,6 @@ class MainWindow(QMainWindow):
         self._report_browser.clear()
         self._risk_chip.hide()
         self._result = None
-        self._cancel_ai()
         self.statusBar().showMessage("クリアしました")
 
     def _load_sample(self) -> None:

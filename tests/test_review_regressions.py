@@ -3,7 +3,6 @@
 import time
 import unittest
 
-from src.services.llm_explainer import build_messages, find_injection_markers
 from src.services.security_analyzer import _is_shortener, _lookalike_brand, _same_org_domain
 from src.usecases.analyze_mail import analyze_mail_text
 
@@ -202,9 +201,7 @@ class RobustInputTests(unittest.TestCase):
         for label, raw in bodies.items():
             with self.subTest(label):
                 started = time.perf_counter()
-                result = analyze_mail_text(raw)
-                find_injection_markers(result)
-                build_messages(result)
+                analyze_mail_text(raw)
                 self.assertLess(time.perf_counter() - started, 5)
 
 
