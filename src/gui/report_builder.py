@@ -1,6 +1,7 @@
 """解析結果・デコード結果を QTextBrowser 用の HTML に整形する。"""
 
 import html
+import re
 
 from src.gui.theme import severity_colors
 from src.services.output_formatter import decoded_sections
@@ -12,6 +13,27 @@ from src.services.security_analyzer import (
 )
 from src.services.spam_analyzer import SpamSummary
 from src.usecases.analyze_mail import AnalysisResult
+
+
+_FONT_SIZE_RE = re.compile(r"(font-size:\s*)(\d+)px")
+
+
+_TAG_RE = re.compile(r"<[^<>]*>")
+
+
+def scale_css_font_sizes(css: str, delta: int) -> str:
+    """CSS 内の px 指定の文字サイズを delta px だけ増減する(画面表示の拡大縮小用)。"""
+    return _FONT_SIZE_RE.sub(lambda m: f"{m.group(1)}{max(1, int(m.group(2)) + delta)}px", css)
+
+
+def scale_html_font_sizes(markup: str, delta: int) -> str:
+    """HTML のタグ内だけを対象に文字サイズを増減する。
+
+    メール由来の文字列はエスケープ済みでタグの外にあるため、書き換えずに表示できる。
+    """
+    if not delta:
+        return markup
+    return _TAG_RE.sub(lambda m: scale_css_font_sizes(m.group(0), delta), markup)
 
 
 def report_css(p: dict) -> str:
