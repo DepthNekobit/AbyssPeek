@@ -3,7 +3,7 @@
 from email.utils import getaddresses
 
 from src.services.mail_decoder import DecodedMail
-from src.services.security_analyzer import defang_text
+from src.services.security_analyzer import URL_RE, defang_text, defang_url
 
 
 NOT_FOUND = "(見つかりませんでした)"
@@ -13,10 +13,10 @@ RULE = "=" * 46
 def decoded_sections(decoded: DecodedMail, defang_urls: bool = True) -> list[tuple[str, str]]:
     """(セクション名, 内容) のリストを返す。GUI 表示と txt 出力の共通データ。"""
     return [
-        ("送信元 (From)", _format_addresses(decoded.first_header("From"))),
-        ("送信先 (To / Cc)", _format_recipients(decoded)),
-        ("件名 (Subject)", decoded.first_header("Subject") or NOT_FOUND),
-        ("日時 (Date)", decoded.first_header("Date") or NOT_FOUND),
+        ("送信元 (From)", _defang_links(_format_addresses(decoded.first_header("From")), defang_urls)),
+        ("送信先 (To / Cc)", _defang_links(_format_recipients(decoded), defang_urls)),
+        ("件名 (Subject)", _format_subject(decoded, defang_urls)),
+        ("日時 (Date)", _defang_links(decoded.first_header("Date") or NOT_FOUND, defang_urls)),
         ("本文 (Body)", _format_body(decoded, defang_urls)),
     ]
 
@@ -29,6 +29,18 @@ def build_decoded_text(decoded: DecodedMail, defang_urls: bool = True) -> str:
         lines.append(content.rstrip() or NOT_FOUND)
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _defang_links(text: str, defang_urls: bool) -> str:
+    """URL だけを無害化する(メールアドレスのドメインは読みやすさのため残す)。"""
+    if not defang_urls:
+        return text
+    return URL_RE.sub(lambda match: defang_url(match.group(0)), text)
+
+
+def _format_subject(decoded: DecodedMail, defang_urls: bool) -> str:
+    subject = decoded.first_header("Subject") or NOT_FOUND
+    return defang_text(subject) if defang_urls else subject
 
 
 def _format_addresses(header_value: str | None) -> str:

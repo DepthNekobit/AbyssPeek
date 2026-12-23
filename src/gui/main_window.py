@@ -334,7 +334,10 @@ class MainWindow(QMainWindow):
         self._ai_action.setChecked(self._ai_enabled)
         self._ai_action.toggled.connect(self._set_ai_enabled)
         ai_menu.addAction(self._ai_action)
-        self._add_action(ai_menu, "AI の説明を作り直す", self._start_ai_explanation, "Ctrl+Shift+A")
+        self._ai_redo_action = self._add_action(
+            ai_menu, "AI の説明を作り直す", self._start_ai_explanation, "Ctrl+Shift+A"
+        )
+        self._ai_redo_action.setEnabled(self._ai_enabled)
         ai_menu.addSeparator()
         self._add_action(ai_menu, "AI の設定…", self._show_ai_settings)
 
@@ -465,6 +468,7 @@ class MainWindow(QMainWindow):
             )
             self._settings.setValue("ai/intro_shown", True)
         self._ai_enabled = enabled
+        self._ai_redo_action.setEnabled(enabled)
         self._settings.setValue("ai/enabled", enabled)
         if enabled and self._result is not None:
             self._start_ai_explanation()
@@ -483,6 +487,9 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"AI の設定を保存しました(モデル: {self._ai_model})")
 
     def _start_ai_explanation(self) -> None:
+        # 無効のときは、どの操作から呼ばれても Ollama に接続しない
+        if not self._ai_enabled:
+            return
         if self._result is None:
             QMessageBox.information(self, APP_NAME, "先に「変換」を実行してください。")
             return
