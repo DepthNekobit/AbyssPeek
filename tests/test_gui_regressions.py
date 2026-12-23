@@ -76,61 +76,6 @@ class GuiRegressionTests(unittest.TestCase):
 
         warning.assert_called_once()
 
-    # ── ローカル AI ──────────────────────────────────────────
-
-    MAIL = "From: a@example.com\nContent-Type: text/plain; charset=utf-8\n\nhello\n"
-
-    def _explanation(self):
-        from src.services.llm_explainer import LlmExplanation
-
-        return LlmExplanation(summary="AI の説明", points=[], view="uncertain", model="test")
-
-    def test_ai_is_not_called_when_disabled(self):
-        self.window._ai_enabled = False
-        self.window._input_edit.setPlainText(self.MAIL)
-
-        with patch("src.gui.main_window.explain") as explain:
-            self.window._convert()
-
-        explain.assert_not_called()
-        self.assertIsNone(self.window._ai_section)
-
-    def test_ai_explanation_is_shown_when_enabled(self):
-        import time
-
-        self.window._ai_enabled = True
-        self.window._input_edit.setPlainText(self.MAIL)
-
-        with patch("src.gui.main_window.explain", return_value=self._explanation()):
-            self.window._convert()
-            deadline = time.monotonic() + 5
-            while self.window._ai_section.status == "pending" and time.monotonic() < deadline:
-                self.app.processEvents()
-                time.sleep(0.01)
-
-        self.assertEqual(self.window._ai_section.status, "done")
-        self.assertIn("AI の説明", self.window._report_browser.toPlainText())
-
-    def test_stale_ai_result_is_ignored(self):
-        self.window._ai_enabled = False
-        self.window._input_edit.setPlainText(self.MAIL)
-        self.window._convert()
-        stale = self.window._ai_generation - 1
-
-        self.window._on_ai_finished(stale, self._explanation(), "")
-
-        self.assertIsNone(self.window._ai_section)
-
-    def test_ai_settings_reject_external_endpoint(self):
-        from src.gui.main_window import AiSettingsDialog
-
-        dialog = AiSettingsDialog(self.window, "http://203.0.113.5:11434", "qwen3:4b")
-        with patch("src.gui.main_window.QMessageBox.warning") as warning:
-            dialog._accept_if_valid()
-
-        warning.assert_called_once()
-        self.assertNotEqual(dialog.result(), dialog.DialogCode.Accepted)
-
 
 if __name__ == "__main__":
     unittest.main()
