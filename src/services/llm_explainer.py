@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 from src.services.security_analyzer import SEVERITY_LABEL, defang_text
 from src.usecases.analyze_mail import AnalysisResult
+from src.utils.html_scan import strip_hidden_elements, strip_tags
 
 DEFAULT_ENDPOINT = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "qwen3:4b"
@@ -268,8 +269,7 @@ def _mail_payload(result: AnalysisResult) -> dict:
 def _html_to_text(body_html: str) -> str:
     if not body_html:
         return ""
-    text = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>", " ", body_html)
-    text = re.sub(r"(?s)<[^>]*>", " ", text)
+    text = strip_tags(strip_hidden_elements(body_html, " "), " ")
     return re.sub(r"[ \t\r\f\v]+", " ", html.unescape(text)).strip()
 
 

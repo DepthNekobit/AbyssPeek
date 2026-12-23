@@ -95,6 +95,18 @@ class GuiRegressionTests(unittest.TestCase):
         explain.assert_not_called()
         self.assertIsNone(self.window._ai_section)
 
+    def test_ai_redo_does_not_connect_when_disabled(self):
+        self.window._ai_action.setChecked(False)
+        self.window._set_ai_enabled(False)
+        self.window._input_edit.setPlainText(self.MAIL)
+        self.window._convert()
+
+        with patch("src.gui.main_window.threading.Thread") as thread:
+            self.window._start_ai_explanation()
+
+        thread.assert_not_called()
+        self.assertFalse(self.window._ai_redo_action.isEnabled())
+
     def test_ai_explanation_is_shown_when_enabled(self):
         import time
 

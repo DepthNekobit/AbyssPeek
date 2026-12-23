@@ -38,7 +38,7 @@ AbyssPeek は、怪しいメールのヘッダー(メッセージのソース)�
 | 配送経路・通過地域 | Received ホップの一覧化、**IP から推定した通過地域(国・大陸)とクラウド事業者名**、推定送信元、配送時刻の矛盾検出 |
 | 本文の URL | 表示 URL とリンク先のすり替え、Punycode / IP 直指定 / 短縮 URL(50+ サービス)/ 無料・一時ホスティング / ダイナミック DNS / 悪用 TLD |
 | HTML 攻撃 | 本文内スクリプト・外部送信フォーム・meta refresh 自動転送・iframe |
-| 添付ファイル | 実行形式・マクロ付き文書・二重拡張子 (`invoice.pdf.exe`) の警告 |
+| 添付ファイル | 実行形式・マクロ付き文書・二重拡張子 (`invoice.pdf.exe`)・Web ページ形式 (`.html` / `.svg` など) の警告 |
 | 迷惑メール内容 | 金銭・射幸・アダルト等の勧誘語、過剰な記号、高額表示などから本文自体のスパム度を独自判定(X-Spam ヘッダー非依存) |
 
 検出結果はリスクスコア (0–100) に集計され、「問題なし / 低 / 中 / 高」で総合判定されます。
@@ -162,6 +162,7 @@ AbyssPeek/
 │   │   ├── llm_explainer.py    # ローカル LLM (Ollama) による補足説明(オプション)
 │   │   └── output_formatter.py # 送信元/送信先/件名/本文の整形
 │   ├── usecases/analyze_mail.py# 解析パイプライン
+│   ├── utils/html_scan.py      # 信頼できない HTML の走査(入力長に比例する時間で処理)
 │   └── gui/                    # PySide6 GUI(テーマ / レポート / ヘルプ)
 ├── tests/                      # 回帰テスト (unittest)
 └── .github/workflows/          # CI(テスト)と Windows 版リリースビルド
