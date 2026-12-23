@@ -9,7 +9,6 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QDesktopServices,
-    QFont,
     QFontDatabase,
     QKeySequence,
     QTextCursor,
@@ -38,6 +37,8 @@ from src.gui.report_builder import (
     build_report_html,
     decoded_placeholder_html,
     report_css,
+    scale_css_font_sizes,
+    scale_html_font_sizes,
 )
 from src.gui.theme import DARK_PALETTE, LIGHT_PALETTE, build_stylesheet
 from src.gui.widgets import ConvertArrowButton
@@ -50,6 +51,9 @@ SAMPLE_PATH = project_root() / "assets" / "sample_header.txt"
 NOTICES_PATH = project_root() / "THIRD_PARTY_NOTICES.md"
 
 APP_NAME = "AbyssPeek"
+BASE_FONT_PX = 13
+MIN_FONT_DELTA = -4
+MAX_FONT_DELTA = 15
 MAX_INPUT_CHARS = 2_000_000
 MAX_INPUT_FILE_BYTES = 8_000_000
 
@@ -60,6 +64,7 @@ class MainWindow(QMainWindow):
         self._settings = QSettings("AbyssPeek", "AbyssPeek")
         self._dark_mode = self._settings.value("dark_mode", True, type=bool)
         self._defang = self._settings.value("defang_urls", True, type=bool)
+        self._font_delta = 0  # 「文字を大きく / 小さく」による増減 (px)
         self._result: AnalysisResult | None = None
         self._help_dialog: HelpDialog | None = None
 
@@ -156,7 +161,6 @@ class MainWindow(QMainWindow):
         layout.addWidget(hint)
 
         self._input_edit = QPlainTextEdit()
-        self._input_edit.setFont(self._monospace_font())
         self._input_edit.setPlaceholderText(
             "ここにメールヘッダー(またはソース全体)を貼り付けてください。\n\n"
             "例:\n"
@@ -224,12 +228,6 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._tabs, stretch=1)
         return pane
 
-    @staticmethod
-    def _monospace_font() -> QFont:
-        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        font.setPointSize(10)
-        return font
-
     # ── メニュー ────────────────────────────────────────────
 
     def _build_menus(self) -> None:
@@ -296,16 +294,37 @@ class MainWindow(QMainWindow):
         app.setStyleSheet(build_stylesheet(palette))
         self._convert_button.set_palette_colors(palette)
         self._theme_button.setText("☀️ ライトモード" if self._dark_mode else "🌙 ダークモード")
-        self._report_browser.document().setDefaultStyleSheet(report_css(palette))
-        self._decoded_browser.document().setDefaultStyleSheet(report_css(palette))
+        self._apply_text_fonts()
+        self._render_result()
         if self._result is not None:
-            self._decoded_browser.setHtml(build_decoded_html(self._result, palette))
-            self._report_browser.setHtml(build_report_html(self._result, palette))
             self._update_risk_chip(self._result)
-        else:
-            self._decoded_browser.setHtml(decoded_placeholder_html(palette))
         if self._help_dialog is not None:
             self._help_dialog.apply_palette(palette)
+
+    def _apply_text_fonts(self) -> None:
+        # アプリ全体のスタイルシートが文字の種類とサイズを指定しており、setFont() や zoomIn() は
+        # それに上書きされるため、ウィジェット自身のスタイルシートで指定する
+        size = BASE_FONT_PX + self._font_delta
+        fixed_family = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
+        self._input_edit.setStyleSheet(
+            f'QPlainTextEdit {{ font-family: "{fixed_family}"; font-size: {size}px; }}'
+        )
+        css = scale_css_font_sizes(report_css(self._palette_dict), self._font_delta)
+        for browser in (self._decoded_browser, self._report_browser):
+            browser.setStyleSheet(f"QTextBrowser {{ font-size: {size}px; }}")
+            browser.document().setDefaultStyleSheet(css)
+
+    def _render_result(self) -> None:
+        palette = self._palette_dict
+        if self._result is None:
+            self._decoded_browser.setHtml(decoded_placeholder_html(palette))
+            return
+        self._decoded_browser.setHtml(
+            scale_html_font_sizes(build_decoded_html(self._result, palette), self._font_delta)
+        )
+        self._report_browser.setHtml(
+            scale_html_font_sizes(build_report_html(self._result, palette), self._font_delta)
+        )
 
     def _toggle_theme(self) -> None:
         self._dark_action.setChecked(not self._dark_mode)
@@ -322,12 +341,17 @@ class MainWindow(QMainWindow):
             self._convert()
 
     def _zoom(self, direction: int) -> None:
-        self._input_edit.zoomIn(direction)
-        for browser in (self._decoded_browser, self._report_browser):
-            if direction > 0:
-                browser.zoomIn(1)
-            else:
-                browser.zoomOut(1)
+        delta = max(MIN_FONT_DELTA, min(MAX_FONT_DELTA, self._font_delta + direction))
+        if delta == self._font_delta:
+            return
+        self._font_delta = delta
+        # 描画し直すと先頭に戻るため、読んでいた位置(割合)を保つ
+        bars = [b.verticalScrollBar() for b in (self._decoded_browser, self._report_browser)]
+        positions = [bar.value() / bar.maximum() if bar.maximum() else 0 for bar in bars]
+        self._apply_text_fonts()
+        self._render_result()
+        for bar, position in zip(bars, positions):
+            bar.setValue(round(position * bar.maximum()))
 
     # ── 操作 ───────────────────────────────────────────────
 
@@ -360,8 +384,7 @@ class MainWindow(QMainWindow):
             return
 
         self._result = result
-        self._decoded_browser.setHtml(build_decoded_html(result, self._palette_dict))
-        self._report_browser.setHtml(build_report_html(result, self._palette_dict))
+        self._render_result()
         self._update_risk_chip(result)
 
         level = result.security.risk_level
