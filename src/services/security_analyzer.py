@@ -16,6 +16,7 @@
 ローカルで解析する(URL への問い合わせや DNS 参照はしない)。
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from email.utils import parseaddr, parsedate_to_datetime
 import html
@@ -26,6 +27,7 @@ from urllib.parse import urlsplit, urlunsplit
 from src.services.geoip import GeoInfo, describe_ip
 from src.services.mail_decoder import DecodedMail
 from src.services.spam_analyzer import SpamSummary
+from src.utils.html_scan import iter_tags, strip_tags
 
 
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3, "ok": 4}
@@ -79,6 +81,8 @@ DANGEROUS_EXTENSIONS = {
     "chm", "cpl", "reg", "msc", "application", "gadget", "inf", "ace",
 }
 MACRO_EXTENSIONS = {"docm", "xlsm", "pptm", "dotm", "xltm", "potm", "sldm", "xlam", "xll"}
+# 開くとブラウザで偽ログイン画面やスクリプトが動く形式
+WEB_PAGE_EXTENSIONS = {"html", "htm", "shtml", "xhtml", "xht", "mht", "mhtml", "svg"}
 ARCHIVE_EXTENSIONS = {"zip", "rar", "7z", "lzh", "cab", "tar", "gz", "arj"}
 # 二重拡張子で本当の実行ファイルを隠す手口 (invoice.pdf.exe など)
 DOCUMENT_LOOKALIKE_EXTS = {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "jpg", "png", "txt"}
@@ -103,7 +107,7 @@ CORPORATE_DISPLAY_TOKENS = (
 # よく騙られるブランドと正規ドメイン(なりすまし検出用)
 BRAND_OFFICIAL_DOMAINS: dict[str, tuple[str, ...]] = {
     r"amazon|アマゾン": ("amazon.co.jp", "amazon.com", "amazon.jp", "amazonses.com"),
-    r"rakuten|楽天": ("rakuten.co.jp", "rakuten.com", "rakuten-bank.co.jp", "rakuten-card.co.jp"),
+    r"rakuten|楽天": ("rakuten.co.jp", "rakuten.com", "rakuten.ne.jp", "rakuten-bank.co.jp", "rakuten-card.co.jp"),
     r"apple|icloud|アップル": ("apple.com", "icloud.com", "me.com", "mac.com"),
     r"yamato|ヤマト|クロネコ": ("kuronekoyamato.co.jp", "yamato-transport.com", "yamato-hd.co.jp"),
     r"sagawa|佐川": ("sagawa-exp.co.jp",),
@@ -128,6 +132,27 @@ BRAND_OFFICIAL_DOMAINS: dict[str, tuple[str, ...]] = {
     r"epos|エポス": ("eposcard.co.jp",),
     r"saison|セゾン": ("saisoncard.co.jp",),
 }
+
+# 一般的な語や地名の一部にもなるブランド語(pineapple の apple、repository の epos など)。
+# URL の判定では、単独の語か、誘導でよく使われる語が続く形のときだけ一致とみなす。
+AMBIGUOUS_BRAND_TOKENS = {
+    "apple", "epos", "aeon", "saison", "yamato", "sagawa", "mizuho", "mercari",
+}
+_LURE_WORDS = "id|login|signin|support|verify|secure|security|account|card|pay|bank|service|update"
+
+# ブランド自身のインフラ(画像 CDN など)。利用者が自由な名前で使えるものもあるため、
+# 丸ごと正規扱いにはせず、この部分を除いた残りのホスト名で判定する。
+BRAND_INFRA_SUFFIXES = (
+    "media-amazon.com", "ssl-images-amazon.com", "images-amazon.com", "amazonaws.com",
+    "amazontrust.com", "amazonpay.com", "googleapis.com", "googleusercontent.com",
+    "googletagmanager.com", "google-analytics.com", "googleadservices.com",
+    "googlesyndication.com", "googlevideo.com",
+)
+# 国別ドメインの本家サイト (www.google.co.jp など)
+_BRAND_CCTLD_RE = re.compile(
+    r"(?:.+\.)?(?:google\.(?:com?\.)?[a-z]{2}"
+    r"|amazon\.(?:de|fr|it|es|ca|in|nl|se|pl|sg|ae|sa|eg|cn|co\.uk|com\.(?:au|br|mx|tr|be)))"
+)
 
 URGENCY_KEYWORDS = (
     # 日本語
@@ -186,18 +211,17 @@ IPV6_BRACKET_RE = re.compile(
 )
 EMAIL_IN_TEXT_RE = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 DOMAIN_IN_TEXT_RE = re.compile(r"\b((?:[\w-]+\.)+(?:com|net|org|jp|co\.jp|ne\.jp|or\.jp|info|biz|shop|xyz|top))\b", re.IGNORECASE)
-ANCHOR_RE = re.compile(
-    r"""<a\s[^>]*href\s*=\s*["']?([^"'\s>]+)["']?[^>]*>(.*?)</a>""",
-    re.IGNORECASE | re.DOTALL,
-)
-
 # HTML 経由の攻撃検出用
-SCRIPT_RE = re.compile(r"<script\b", re.IGNORECASE)
-IFRAME_RE = re.compile(r"<iframe\b", re.IGNORECASE)
-EXTERNAL_FORM_RE = re.compile(r"""<form\b[^>]*action\s*=\s*["']?\s*(?:https?:)?//""", re.IGNORECASE)
-META_REFRESH_RE = re.compile(r"""<meta\b[^>]*http-equiv\s*=\s*["']?\s*refresh""", re.IGNORECASE)
-EVENT_HANDLER_RE = re.compile(r"""\son(?:load|click|error|mouseover|submit)\s*=""", re.IGNORECASE)
-JS_URI_RE = re.compile(r"""(?:href|src)\s*=\s*["']?\s*javascript:""", re.IGNORECASE)
+EXTERNAL_ACTION_RE = re.compile(r"(?:https?:)?//", re.IGNORECASE)
+EVENT_HANDLER_ATTRS = {"onload", "onclick", "onerror", "onmouseover", "onsubmit"}
+URI_ATTRS = ("href", "src", "action", "formaction", "xlink:href")
+_BLOCK_TAG_RE = re.compile(r"<(?=/?(?:br|p|div|td|tr|li|table|h[1-6])\b)", re.IGNORECASE)
+_INVISIBLE_CHARS_RE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff]")
+# 閉じられていないリンクで、表示文字列とみなす範囲の上限
+MAX_UNCLOSED_ANCHOR_CHARS = 500
+# 表示名・Received の検査対象の上限(通常は数百文字。細工された長大な値で固まらないように)
+MAX_DISPLAY_CHARS = 1000
+MAX_RECEIVED_CHARS = 4000
 
 # ホモグリフ / 文字置換の正規化(0→o, 1→l など)
 _HOMOGLYPH_MAP = str.maketrans({
@@ -279,6 +303,7 @@ def analyze_security(decoded: DecodedMail, spam: SpamSummary) -> SecurityReport:
     auth = _parse_auth_results(decoded, trusted_receiver)
     # From ドメインが本物と裏付けられているか(なりすまし判定の軸)
     from_display, from_addr = parseaddr(decoded.first_header("From") or "")
+    from_display = from_display[:MAX_DISPLAY_CHARS]
     from_domain = _domain_of(from_addr)
     strong_auth = (
         auth.dmarc == "pass"
@@ -301,7 +326,7 @@ def analyze_security(decoded: DecodedMail, spam: SpamSummary) -> SecurityReport:
     findings.extend(_html_threat_findings(decoded))
 
     findings.extend(_keyword_findings(decoded))
-    findings.extend(_content_spam_findings(decoded, urls))
+    findings.extend(_content_spam_findings(decoded, urls, strong_auth))
     findings.extend(_body_format_findings(decoded))
     findings.extend(_attachment_findings(decoded))
     findings.extend(_spam_findings(spam))
@@ -364,31 +389,61 @@ def _trusted_receiver_from_hops(hops: list[ReceivedHop]) -> str | None:
 
 def _parse_auth_results(decoded: DecodedMail, trusted_receiver: str | None) -> AuthResults:
     auth = AuthResults()
-    for value in decoded.all_headers("Authentication-Results"):
-        normalized = " ".join(value.split())
-        source = normalized.split(";", 1)[0].strip().lower().rstrip(".")
-        if not source or not trusted_receiver or not _same_org_domain(source, trusted_receiver):
+    # Microsoft (Outlook / Exchange Online) は発行元名を書かず `spf=...` から始める。
+    # 発行元で照合できない代わりに、受信サーバーが最後に足した最上段の 1 件だけを信頼する。
+    # それより下や発行元名付きのものは、送信者が事前に仕込めるため使わない。
+    is_microsoft = bool(trusted_receiver) and _same_org_domain(trusted_receiver, "outlook.com")
+
+    for index, value in enumerate(decoded.all_headers("Authentication-Results")):
+        raw = " ".join(value.split())
+        # 括弧内のコメントには送信者が決めた文字列(アドレス等)も入るため、判定に使わない
+        normalized = _strip_comments(raw)
+        first_segment = normalized.split(";", 1)[0].strip().lower()
+        has_authserv_id = "=" not in first_segment
+        source = first_segment.rstrip(".") if has_authserv_id else ""
+        if is_microsoft:
+            trusted = index == 0 and not has_authserv_id
+        else:
+            trusted = bool(source and trusted_receiver) and _same_org_domain(
+                source, trusted_receiver
+            )
+        if not trusted:
             ignored = source or "(発行元不明)"
             if ignored not in auth.ignored_sources:
                 auth.ignored_sources.append(ignored)
             continue
-        auth.source = source
-        match = re.search(r"\bspf=([A-Za-z0-9]+)", normalized)
-        auth.spf = match.group(1).lower() if match else None
-        match = re.search(r"\bdkim=([A-Za-z0-9]+)", normalized)
-        auth.dkim = match.group(1).lower() if match else None
-        match = re.search(r"\bheader\.d=([\w.-]+)", normalized)
-        auth.dkim_domain = match.group(1).lower() if match else None
-        match = re.search(r"\bdmarc=([A-Za-z0-9]+)", normalized)
-        auth.dmarc = match.group(1).lower() if match else None
-        match = re.search(r"\bheader\.from=([\w.-]+)", normalized)
-        auth.dmarc_domain = match.group(1).lower().rstrip(".") if match else None
-        match = re.search(r"\bp=([A-Za-z]+)", normalized)
-        auth.dmarc_policy = match.group(1).lower() if match else None
+        auth.source = source or trusted_receiver
+        auth.spf = _auth_value(r"\bspf=([A-Za-z0-9]+)", normalized)
+        auth.dkim = _auth_value(r"\bdkim=([A-Za-z0-9]+)", normalized)
+        auth.dkim_domain = _auth_value(r"\bheader\.d=([\w.-]+)", normalized)
+        auth.dmarc = _auth_value(r"\bdmarc=([A-Za-z0-9]+)", normalized)
+        dmarc_domain = _auth_value(r"\bheader\.from=([\w.-]+)", normalized)
+        auth.dmarc_domain = dmarc_domain.rstrip(".") if dmarc_domain else None
+        # ポリシーは表示専用。`dmarc=pass (p=REJECT ...)` のようにコメント内に書かれる
+        auth.dmarc_policy = _auth_value(r"\bp=([A-Za-z]+)", raw)
         # 最上段の一致ヘッダーだけが受信境界で追加されたとみなせる。
         # 下位の同じ authserv-id は送信者が注入できるため、結果を補完させない。
         break
     return auth
+
+
+def _auth_value(pattern: str, text: str) -> str | None:
+    match = re.search(pattern, text)
+    return match.group(1).lower() if match else None
+
+
+def _strip_comments(value: str) -> str:
+    """RFC 5322 の (コメント) を、入れ子も含めて取り除く。"""
+    kept: list[str] = []
+    depth = 0
+    for char in value:
+        if char == "(":
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+        elif not depth:
+            kept.append(char)
+    return "".join(kept)
 
 
 def _auth_findings(
@@ -792,11 +847,21 @@ def _domain_of(address: str) -> str:
     return address.rsplit("@", 1)[1].strip().strip(">").lower()
 
 
+# co.jp / com.au のような「誰でもその下に登録できる」2 階層のドメイン
+_PUBLIC_SECOND_LEVEL_RE = re.compile(
+    r"(?:co|ne|or|ac|ad|ed|go|gr|lg|com|net|org|gov|edu)\.[a-z]{2}"
+)
+
+
 def _same_org_domain(domain_a: str, domain_b: str) -> bool:
     if not domain_a or not domain_b:
         return False
     if domain_a == domain_b:
         return True
+    shorter = min(domain_a, domain_b, key=len)
+    # com や co.jp が共通しているだけでは同じ組織とは言えない
+    if "." not in shorter or _PUBLIC_SECOND_LEVEL_RE.fullmatch(shorter):
+        return False
     return domain_a.endswith("." + domain_b) or domain_b.endswith("." + domain_a)
 
 
@@ -811,6 +876,7 @@ def _parse_received_chain(decoded: DecodedMail) -> list[ReceivedHop]:
         if ";" in raw:
             head, _, tail = raw.rpartition(";")
             date = tail.strip() or None
+        head = head[:MAX_RECEIVED_CHARS]
 
         from_host = from_comment = None
         from_match = re.search(r"\bfrom\s+(\[?[\w.\-:]+\]?)(?:\s*\(([^)]*)\))?", head, re.IGNORECASE)
@@ -824,7 +890,7 @@ def _parse_received_chain(decoded: DecodedMail) -> list[ReceivedHop]:
         from_segment = head
         if from_match and by_match and by_match.start() > from_match.start():
             from_segment = head[from_match.start():by_match.start()]
-        ip, is_private = _pick_ip(from_segment)
+        ip, is_private = _pick_ip(from_segment, from_host)
 
         geo = None
         if ip:
@@ -866,7 +932,30 @@ _IPV6_LAN_NETWORKS = tuple(
 )
 
 
-def _pick_ip(text: str) -> tuple[str | None, bool | None]:
+_HELO_RE = re.compile(r"\b(?:helo|ehlo)[=\s]\s*\[?[^\s\[\]()]+\]?", re.IGNORECASE)
+
+
+def _pick_ip(text: str, from_host: str | None = None) -> tuple[str | None, bool | None]:
+    """Received の from 句から接続元 IP を選ぶ。
+
+    from 直後の名前や HELO は送信者の自己申告なので、受信サーバーが記録した IP
+    (`from 名乗り (逆引き [IP])` の [IP]、次いで括弧内の IP)を優先する。
+    """
+    recorded = _HELO_RE.sub(" ", text)
+    if from_host:
+        recorded = recorded.replace(from_host, " ", 1)
+    bracketed = " ".join(re.findall(r"\[[^\[\]]*\]", recorded))
+    for scope in (bracketed, recorded, text):
+        candidates = _ip_candidates(scope)
+        for ip, is_private in candidates:
+            if not is_private:
+                return ip, False
+        if candidates:
+            return candidates[0][0], True
+    return None, None
+
+
+def _ip_candidates(text: str) -> list[tuple[str, bool]]:
     candidates: list[tuple[str, bool]] = []
     for raw_ip in IPV4_RE.findall(text):
         try:
@@ -885,12 +974,7 @@ def _pick_ip(text: str) -> tuple[str | None, bool | None]:
         candidates.append(
             (normalized_ip, any(parsed in net for net in _IPV6_LAN_NETWORKS))
         )
-    for ip, is_private in candidates:
-        if not is_private:
-            return ip, False
-    if candidates:
-        return candidates[0][0], True
-    return None, None
+    return candidates
 
 
 def _guess_origin(hops: list[ReceivedHop]) -> OriginGuess | None:
@@ -1004,7 +1088,7 @@ def _date_consistency_findings(decoded: DecodedMail, hops: list[ReceivedHop]) ->
 
 def _extract_urls(decoded: DecodedMail) -> list[UrlInfo]:
     seen: dict[str, UrlInfo] = {}
-    for source in (decoded.body_text, decoded.body_html):
+    for source in (decoded.body_text, html.unescape(decoded.body_html or "")):
         for raw_url in URL_RE.findall(source or ""):
             url = raw_url.rstrip(".,;:!?、。」』")
             if url in seen:
@@ -1059,7 +1143,7 @@ def _inspect_url(url: str) -> UrlInfo | None:
     tld = host_l.rsplit(".", 1)[-1] if "." in host_l else ""
     if tld in SUSPICIOUS_TLDS:
         flags.append(f"悪用されやすい TLD (.{tld})")
-    if _is_shortener(host_l):
+    if _is_shortener(host_l, parts.path):
         flags.append("短縮 URL(実際のリンク先が隠されている)")
     if any(host_l == s or host_l.endswith("." + s) for s in DYNAMIC_DNS_SUFFIXES):
         flags.append("ダイナミック DNS(使い捨てホスト)")
@@ -1077,50 +1161,111 @@ def _inspect_url(url: str) -> UrlInfo | None:
     return UrlInfo(url=url, host=host, flags=flags, high_risk=high_risk)
 
 
-def _is_shortener(host: str) -> bool:
-    if host in URL_SHORTENERS:
+def _is_shortener(host: str, path: str = "") -> bool:
+    if host in URL_SHORTENERS or host.removeprefix("www.") in URL_SHORTENERS:
         return True
-    # 既知リストに無くても「短いドメイン + ドメイン名がほぼ無い」形は短縮系が多い
+    # 既知リストに無くても「極端に短いドメイン + ランダムな短いコード」は短縮系が多い。
+    # ドメインの短さだけで決めると note.com や ntt.com などの正規サイトも該当してしまう。
     labels = host.split(".")
-    if len(labels) == 2 and len(labels[0]) <= 4 and len(labels[1]) <= 3:
-        return True
-    return False
+    if len(labels) != 2 or len(labels[0]) > 4 or len(labels[1]) > 3:
+        return False
+    code = path.strip("/")
+    if not re.fullmatch(r"[A-Za-z0-9]{4,10}", code):
+        return False
+    has_digit = any(c.isdigit() for c in code)
+    has_alpha = any(c.isalpha() for c in code)
+    mixed_case = code != code.lower() and code[1:] != code[1:].lower()
+    return has_alpha and (has_digit or mixed_case)
 
 
 def _lookalike_brand(host: str) -> str | None:
-    normalized = host.lower().translate(_HOMOGLYPH_MAP).replace("rn", "m").replace("vv", "w")
+    host = host.lower()
+    if _BRAND_CCTLD_RE.fullmatch(host):
+        return None
+    for suffix in BRAND_INFRA_SUFFIXES:
+        if host == suffix:
+            return None
+        if host.endswith("." + suffix):
+            host = host.removesuffix("." + suffix)
+            break
+    normalized = host.translate(_HOMOGLYPH_MAP).replace("rn", "m").replace("vv", "w")
     for pattern, official_domains in BRAND_OFFICIAL_DOMAINS.items():
-        ascii_tokens = [t for t in pattern.split("|") if t.isascii() and len(t) >= 4]
-        for token in ascii_tokens:
-            if token in normalized and not any(
-                _same_org_domain(host.lower(), official) for official in official_domains
-            ):
+        if any(_same_org_domain(host, official) for official in official_domains):
+            continue
+        for token in pattern.split("|"):
+            if not token.isascii() or len(token) < 4:
+                continue
+            if _host_names_brand(host, token) or _host_names_brand(normalized, token):
                 return token
     return None
 
 
+def _host_names_brand(host: str, token: str) -> bool:
+    if token not in AMBIGUOUS_BRAND_TOKENS:
+        return token in host
+    return re.search(
+        rf"(?:^|[^a-z0-9]){re.escape(token)}(?:{_LURE_WORDS}|[^a-z0-9]|$)", host
+    ) is not None
+
+
 def _url_findings(urls: list[UrlInfo]) -> list[Finding]:
+    # 同じサイトへの同じ注意点は 1 件にまとめる(リンクの本数だけで加点が膨らまないように)
+    groups: dict[tuple[str, tuple[str, ...]], list[UrlInfo]] = {}
+    for url_info in urls:
+        if url_info.flags:
+            groups.setdefault((url_info.host.lower(), tuple(url_info.flags)), []).append(url_info)
+
     findings: list[Finding] = []
-    flagged = [u for u in urls if u.flags]
-    for url_info in flagged:
-        severity = "high" if url_info.high_risk else "medium"
+    for members in groups.values():
+        first = members[0]
+        others = f" ほか {len(members) - 1} 件" if len(members) > 1 else ""
         findings.append(
             Finding(
-                severity,
-                f"不審な URL: {defang_url(url_info.url)}",
-                " / ".join(url_info.flags),
+                "high" if first.high_risk else "medium",
+                f"不審な URL: {defang_url(first.url)}{others}",
+                " / ".join(first.flags),
             )
         )
-    if urls and not flagged:
+    if urls and not groups:
         findings.append(Finding("ok", f"本文中の URL ({len(urls)} 件) に既知の危険パターンはありません"))
     return findings
+
+
+def _iter_anchors(body_html: str) -> Iterator[tuple[str, str]]:
+    """(リンク先, 画面に見える文字列) を列挙する。"""
+    href: str | None = None
+    text_start = 0
+    for tag in iter_tags(body_html):
+        if tag.name != "a":
+            continue
+        # HTML ではリンクは入れ子にならず、次の <a> で暗黙に閉じる
+        if href:
+            yield href, _visible_text(body_html[text_start:tag.start])
+        href = None
+        if not tag.closing:
+            href = _normalize_uri(tag.attrs.get("href", ""))
+            text_start = tag.end
+    if href:
+        unclosed = body_html[text_start:text_start + MAX_UNCLOSED_ANCHOR_CHARS]
+        yield href, _visible_text(unclosed)
+
+
+def _normalize_uri(value: str) -> str:
+    """ブラウザと同様に、URL 内のタブ・改行と先頭・末尾の空白や制御文字を無視する。"""
+    return re.sub(r"[\t\r\n]", "", value).strip("".join(map(chr, range(33))))
+
+
+def _visible_text(fragment: str) -> str:
+    # <b> などの装飾は詰め、改行を伴うタグは空白に置き換える。画像の src などは見えないので残さない
+    text = strip_tags(_BLOCK_TAG_RE.sub(" <", fragment))
+    return _INVISIBLE_CHARS_RE.sub("", html.unescape(text))
 
 
 def _anchor_mismatch_findings(decoded: DecodedMail) -> list[Finding]:
     if not decoded.body_html:
         return []
     findings: list[Finding] = []
-    for href, anchor_text in ANCHOR_RE.findall(decoded.body_html):
+    for href, anchor_text in _iter_anchors(decoded.body_html):
         text_urls = URL_RE.findall(anchor_text)
         if text_urls:
             shown_label = text_urls[0]
@@ -1163,14 +1308,30 @@ def _html_threat_findings(decoded: DecodedMail) -> list[Finding]:
     html_body = decoded.body_html
     if not html_body:
         return []
-    normalized_html = html.unescape(html_body)
+    has_script = has_external_form = has_refresh = has_iframe = False
+    for tag in iter_tags(html_body):
+        if tag.closing:
+            continue
+        has_script = (
+            has_script
+            or tag.name == "script"
+            or not EVENT_HANDLER_ATTRS.isdisjoint(tag.attrs)
+            or any(
+                _normalize_uri(tag.attrs.get(name, "")).lower().startswith("javascript:")
+                for name in URI_ATTRS
+            )
+        )
+        has_external_form = has_external_form or (
+            tag.name == "form"
+            and EXTERNAL_ACTION_RE.match(_normalize_uri(tag.attrs.get("action", ""))) is not None
+        )
+        has_refresh = has_refresh or (
+            tag.name == "meta" and tag.attrs.get("http-equiv", "").strip().lower() == "refresh"
+        )
+        has_iframe = has_iframe or tag.name == "iframe"
 
     findings: list[Finding] = []
-    if (
-        SCRIPT_RE.search(normalized_html)
-        or JS_URI_RE.search(normalized_html)
-        or EVENT_HANDLER_RE.search(normalized_html)
-    ):
+    if has_script:
         findings.append(
             Finding(
                 "high",
@@ -1179,7 +1340,7 @@ def _html_threat_findings(decoded: DecodedMail) -> list[Finding]:
                 "多くのメールソフトも実行を禁止しています。悪意のある挙動の可能性が高いです。",
             )
         )
-    if EXTERNAL_FORM_RE.search(normalized_html):
+    if has_external_form:
         findings.append(
             Finding(
                 "high",
@@ -1188,7 +1349,7 @@ def _html_threat_findings(decoded: DecodedMail) -> list[Finding]:
                 "フィッシングの手口に使われます。絶対に入力しないでください。",
             )
         )
-    if META_REFRESH_RE.search(normalized_html):
+    if has_refresh:
         findings.append(
             Finding(
                 "medium",
@@ -1196,7 +1357,7 @@ def _html_threat_findings(decoded: DecodedMail) -> list[Finding]:
                 "開いた瞬間に別のサイトへ自動転送しようとしています。",
             )
         )
-    if IFRAME_RE.search(normalized_html):
+    if has_iframe:
         findings.append(
             Finding(
                 "medium",
@@ -1229,10 +1390,13 @@ def _keyword_findings(decoded: DecodedMail) -> list[Finding]:
     ]
 
 
-def _content_spam_findings(decoded: DecodedMail, urls: list[UrlInfo]) -> list[Finding]:
+def _content_spam_findings(
+    decoded: DecodedMail, urls: list[UrlInfo], strong_auth: bool
+) -> list[Finding]:
     """本文の内容から迷惑メール(スパム)らしさを独自に評価する。
 
     X-Spam ヘッダーに依存せず、貼り付けられた本文だけで判断する。
+    送信ドメインが認証済みなら、正規の販促メールの可能性があるため「注意」に留める。
     """
     subject = decoded.first_header("Subject") or ""
     body = decoded.body_text or ""
@@ -1252,7 +1416,7 @@ def _content_spam_findings(decoded: DecodedMail, urls: list[UrlInfo]) -> list[Fi
     if len(re.findall(r"[★☆◆■※→▼【】]", haystack)) >= 6:
         signals.append("装飾記号の多用")
     # 金額表記
-    if re.search(r"[0-9０-９]{1,3}[,，]?[0-9０-９]{3}\s*円|[0-9０-９]+\s*万円|[$¥][0-9,]{4,}", haystack):
+    if re.search(r"[0-9０-９]{1,3}[,，]?[0-9０-９]{3}\s*円|[0-9０-９]\s*万円|[$¥][0-9,]{4,}", haystack):
         signals.append("高額の金額表示")
     # 大量のリンク
     if len(urls) >= 6:
@@ -1267,7 +1431,7 @@ def _content_spam_findings(decoded: DecodedMail, urls: list[UrlInfo]) -> list[Fi
 
     if len(signals) < 2:
         return []
-    severity = "high" if len(signals) >= 4 else "medium"
+    severity = "high" if len(signals) >= 4 and not strong_auth else "medium"
     return [
         Finding(
             severity,
@@ -1324,6 +1488,15 @@ def _attachment_findings(decoded: DecodedMail) -> list[Finding]:
                     "high",
                     f"マクロ付き Office 文書: {name}",
                     "マクロを有効化させてマルウェアを実行させる代表的な攻撃手口です。開かないでください。",
+                )
+            )
+        elif ext in WEB_PAGE_EXTENSIONS and not attachment.is_body:
+            findings.append(
+                Finding(
+                    "medium",
+                    f"Web ページ形式の添付ファイル: {name}",
+                    "開くとブラウザで偽のログイン画面やスクリプトが動くことがあり、URL の検査を"
+                    "逃れるフィッシングに使われます。心当たりがなければ開かないでください。",
                 )
             )
         elif ext in ARCHIVE_EXTENSIONS:

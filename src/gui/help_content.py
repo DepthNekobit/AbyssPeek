@@ -224,6 +224,7 @@ def _page_security(p: dict) -> str:
   <li>Punycode / IP アドレス直接指定 / URL 内の @ 記号 / 悪用されやすい TLD / 短縮 URL</li>
   <li>実行形式 (.exe .js .lnk 等) やマクロ付き Office 文書などのマルウェア添付</li>
   <li>二重拡張子 (invoice.pdf.exe など) で実行ファイルを偽装した添付</li>
+  <li>開くとブラウザで動く Web ページ形式 (.html .svg など) の添付</li>
   <li>すべての URL を hxxp / [.] 形式に無害化して表示</li>
 </ul>
 
