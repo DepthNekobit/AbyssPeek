@@ -17,6 +17,7 @@ class ThirdPartyNoticesTests(unittest.TestCase):
         self.assertIn("licenses/GPL-3.0.txt", links)
         self.assertIn("licenses/Apache-2.0.txt", links)
         self.assertIn("licenses/Qt-third-party-notices.txt", links)
+        self.assertIn("licenses/Python-third-party-notices.txt", links)
         for link in links:
             with self.subTest(link=link):
                 self.assertTrue((PROJECT_ROOT / link).is_file())
@@ -47,6 +48,41 @@ class ThirdPartyNoticesTests(unittest.TestCase):
         )
         self.assertTrue(qt_notices.startswith(f"Qt {version} "))
         self.assertIn("copyright (C) The FreeType Project", qt_notices)
+
+    def test_release_build_pins_python_version_stated_in_notices(self):
+        workflow = (PROJECT_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(r'python-version: "(\d+\.\d+\.\d+)"', workflow)
+        self.assertIsNotNone(match, "リリースビルドは Python を固定バージョンで使う")
+        version = match.group(1)
+
+        notices = (PROJECT_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        self.assertIn(f"**Python {version}**", notices)
+
+        python_notices = (
+            PROJECT_ROOT / "licenses" / "Python-third-party-notices.txt"
+        ).read_text(encoding="utf-8")
+        self.assertTrue(python_notices.startswith(f"Python {version} "))
+
+        requirements = (PROJECT_ROOT / "requirements-build.txt").read_text(encoding="utf-8")
+        pyside = re.search(r"^PySide6-Essentials==([0-9.]+)$", requirements, re.MULTILINE)
+        self.assertIn(f"Shiboken6 {pyside.group(1)} ", python_notices)
+
+    def test_python_notices_cover_embedded_components(self):
+        text = (PROJECT_ROOT / "licenses" / "Python-third-party-notices.txt").read_text(
+            encoding="utf-8"
+        )
+        for holder in (
+            "Copyright (c) 2008-2020 Stefan Krah",              # libmpdec
+            "HACL* Contributors",                               # HACL*
+            "Makoto Matsumoto and Takuji Nishimura",            # Mersenne Twister
+            "Marek Majkowski",                                  # SipHash
+            "Lucent Technologies",                              # dtoa
+            "2001-2018, Python Software Foundation",            # Shiboken6
+        ):
+            with self.subTest(holder=holder):
+                self.assertIn(holder, text)
 
 
 class GeoIpTableTests(unittest.TestCase):
