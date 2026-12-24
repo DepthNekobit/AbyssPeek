@@ -22,7 +22,9 @@ jobs:
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          # exe に同梱されるため固定する。変えたら THIRD_PARTY_NOTICES.md と
+          # licenses/Python-third-party-notices.txt (tools/generate_python_notices.py) も更新する
+          python-version: "3.12.10"
 
       - name: Verify release version
         if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '')

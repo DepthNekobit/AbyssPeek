@@ -37,10 +37,16 @@ All rights reserved.
 
 ## Python
 
+- バージョン: **Python 3.12.10**
 - ライセンス: Python Software Foundation License Version 2
-- exe には Python ランタイムが含まれます。Python および Python 同梱ライブラリ
-  (OpenSSL など)のライセンス全文は、配布 zip の `licenses/LICENSE-Python.txt` に
+- exe には Python ランタイムが含まれます。Python 本体と、付属する OpenSSL・bzip2・libffi
+  のライセンス全文は、exe と配布 zip に含まれる `licenses/LICENSE-Python.txt` に
   収録しています(ビルドに使用した Python の `LICENSE.txt` の写し)。
+- Python に組み込まれた libmpdec・HACL\*・Mersenne Twister・SipHash・dtoa などの
+  著作権表示とライセンスは
+  [licenses/Python-third-party-notices.txt](licenses/Python-third-party-notices.txt) に
+  収録しています(Shiboken6 が使用する Python 由来のコードの表記を含む。Python の公式
+  ドキュメントとソースから `tools/generate_python_notices.py` で生成)。
 - <https://docs.python.org/3/license.html>
 
 ## PyInstaller(ビルドツール)

@@ -109,14 +109,15 @@ AbyssPeek/
 ├── main.py                     # エントリポイント
 ├── THIRD_PARTY_NOTICES.md      # サードパーティのライセンス表記
 ├── SECURITY.md                 # 脆弱性の報告方法
-├── licenses/                   # LGPLv3 / GPLv3 / Apache-2.0 の全文、Qt 同梱コンポーネントの表記
+├── licenses/                   # LGPLv3 / GPLv3 / Apache-2.0 の全文、Qt / Python 同梱コンポーネントの表記
 ├── assets/
 │   ├── sample_header.txt       # デモ用サンプル(フィッシング風・架空ドメイン)
 │   └── icon/                   # アプリアイコン (PNG 各サイズ / Windows 用 .ico)
 ├── tools/
 │   ├── generate_icon.py        # アイコン画像の再生成スクリプト
 │   ├── generate_geoip_table.py # IPv4 /8 地域テーブルの再生成スクリプト
-│   └── generate_qt_notices.py  # Qt 同梱コンポーネントのライセンス表記の生成スクリプト
+│   ├── generate_qt_notices.py  # Qt 同梱コンポーネントのライセンス表記の生成スクリプト
+│   └── generate_python_notices.py  # Python 組み込みコンポーネントのライセンス表記の生成スクリプト
 ├── src/
 │   ├── io/file_handler.py      # ファイル入出力(文字コードフォールバック付き)
 │   ├── services/
